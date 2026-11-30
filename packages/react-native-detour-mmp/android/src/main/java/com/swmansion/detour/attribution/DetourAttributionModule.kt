@@ -116,8 +116,9 @@ private const val META_QUERY_LIMIT_MS = 5_000L
 
 // A blocked query cannot be stopped, so it runs on past the limit on threads of its own, where it
 // cannot hold up the app's other background work. The next read starts a fresh query.
-// shortcut: a Meta app that stays stuck keeps one thread per read (at most 7 reads per visit) until
-// the system ends the query; cap the queries per app if many stuck threads show up.
+// shortcut: a Meta app that stays stuck keeps one thread per read until the system ends the query:
+// up to 7 reads per visit, and each return to the screen starts 7 more, so the count has no cap
+// within a launch; cap the queries per app if many stuck threads show up.
 private val metaQueries = CoroutineScope(
   SupervisorJob() + Executors.newCachedThreadPool().asCoroutineDispatcher(),
 )
