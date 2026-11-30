@@ -11,12 +11,18 @@ import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class DetourAttributionModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -25,13 +31,14 @@ class DetourAttributionModule : Module() {
     // PROVISIONAL: Meta's sample reads only the first app it finds. Each app keeps its own last
     // touch, so all are read and the latest one wins, as the last touch before the install.
     // Each query can start a Meta app that is not running, so the apps are asked at once to stay
-    // within the core SDK's 2 s limit. With no touch found, a read that failed rejects, so the core
-    // SDK reads again on a later launch; an app that is missing or has nothing answers null.
+    // within the core SDK's 2 s limit. With no touch found, a read that failed or did not answer
+    // in time rejects, so the core SDK reads again later; an app that is missing or has nothing
+    // answers null.
     AsyncFunction("metaInstallReferrer") Coroutine { facebookAppId: String ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
       val reads = coroutineScope {
         MetaApp.entries
-          .map { app -> async(Dispatchers.IO) { readMetaReferrer(context, app, facebookAppId) } }
+          .map { app -> async { readMetaReferrerWithinLimit(context, app, facebookAppId) } }
           .awaitAll()
       }
       reads.mapNotNull { it.getOrNull() }.maxByOrNull { it["actual_timestamp"] as Long }
@@ -100,6 +107,32 @@ private fun readMetaReferrer(
   }
 }.onFailure { e ->
   Log.d("Detour", "[Detour:ATTRIBUTION] No Meta Install Referrer from ${app.sourceApp}: ${e.message}")
+}
+
+// In a live test a query to a Meta app never answered and held the whole read, so nothing was read
+// again until the app restarted; a fresh query then answered at once. Long enough for a Meta app to
+// start, and below the core SDK's 10 s limit for a read again.
+private const val META_QUERY_LIMIT_MS = 5_000L
+
+// A blocked query cannot be stopped, so it runs on past the limit on threads of its own, where it
+// cannot hold up the app's other background work. The next read starts a fresh query.
+// shortcut: a Meta app that stays stuck keeps one thread per read until the system ends the query:
+// up to 7 reads per visit, and each return to the screen starts 7 more, so the count has no cap
+// within a launch; cap the queries per app if many stuck threads show up.
+private val metaQueries = CoroutineScope(
+  SupervisorJob() + Executors.newCachedThreadPool().asCoroutineDispatcher(),
+)
+
+private suspend fun readMetaReferrerWithinLimit(
+  context: Context,
+  app: MetaApp,
+  facebookAppId: String,
+): Result<Map<String, Any>?> {
+  val query = metaQueries.async { readMetaReferrer(context, app, facebookAppId) }
+  return withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
+    ?: Result.failure<Map<String, Any>?>(
+      TimeoutException("${app.sourceApp} did not answer within $META_QUERY_LIMIT_MS ms"),
+    ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
 }
 
 private val hasAppSetLibrary by lazy { hasClass("com.google.android.gms.appset.AppSet") }
