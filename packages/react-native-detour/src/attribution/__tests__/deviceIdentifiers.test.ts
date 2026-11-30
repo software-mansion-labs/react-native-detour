@@ -3,6 +3,17 @@ import { memoryStorage } from "../../__fixtures__/memoryStorage";
 import type { DetourAdvertisingId } from "../types";
 
 jest.mock("../../version", () => ({ SDK_HEADER_VALUE: "react-native/0.0.0" }));
+// In the background a failed send is not tried again, so only the retry tests leave timers.
+const mockAppState = { currentState: "background" };
+jest.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  AppState: {
+    get currentState() {
+      return mockAppState.currentState;
+    },
+    addEventListener: () => ({ remove: () => {} }),
+  },
+}));
 jest.mock("../../identity/deviceId", () => ({ getDeviceId: async () => "device" }));
 jest.mock("../../net/requestContext", () => ({ getRequestContext: async () => ({}) }));
 jest.mock("../../start", () => ({
@@ -71,6 +82,7 @@ beforeEach(() => {
   fetchMock.mockReset();
   global.fetch = fetchMock as unknown as typeof fetch;
   jest.spyOn(console, "warn").mockImplementation(() => {});
+  mockAppState.currentState = "background";
 });
 
 afterEach(() => {
@@ -222,6 +234,38 @@ describe("syncDeviceIdentifiers", () => {
     await syncDeviceIdentifiers();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("tries a failed send again on this visit and stops once the server took it", async () => {
+    jest.useFakeTimers();
+    mockAppState.currentState = "active";
+    const { storage } = afterFirstMatch();
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    const { configureDeviceIdentifiers, syncDeviceIdentifiers } = await load();
+    configureDeviceIdentifiers(storage, config);
+
+    await syncDeviceIdentifiers();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await jest.advanceTimersByTimeAsync(130_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not try again in the background", async () => {
+    jest.useFakeTimers();
+    const { storage } = afterFirstMatch();
+    fetchMock.mockRejectedValue(new Error("offline"));
+    const { configureDeviceIdentifiers, syncDeviceIdentifiers } = await load();
+    configureDeviceIdentifiers(storage, config);
+
+    await syncDeviceIdentifiers();
+    await jest.advanceTimersByTimeAsync(130_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("waits while the first match runs and sends once it ended", async () => {

@@ -16,7 +16,7 @@ import {
   whenAttributionDecided,
 } from "./attributionMode";
 import { type ReferrerRead, isFound, mapFound } from "./referrerRead";
-import { createRetryWhileActive } from "./retryWhileActive";
+import { RETRY_DELAYS_MS, createRetryWhileActive } from "./retryWhileActive";
 
 /**
  * The referrers that can come after the deferred link request: the Meta Install Referrer (the Meta
@@ -77,10 +77,6 @@ const launchState: Record<LateReferrer, LaunchState> = {
 // Meta takes an install event up to 7 days old, and the server takes late referrers for as long,
 // so a referrer it never took, or one never read, is dropped then.
 const MAX_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
-
-// Only while the app is on the screen, with a growing gap, and a few times per visit (about 2 min
-// in all). The next visit or launch starts again.
-const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 32_000, 64_000];
 
 // A frozen Meta app held a query for minutes in a live test. A check waits at most this long, which
 // is longer than a Play read with its retries, so the checks queued behind it are not held up.
