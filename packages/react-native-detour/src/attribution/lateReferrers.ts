@@ -78,9 +78,11 @@ const launchState: Record<LateReferrer, LaunchState> = {
 // so a referrer it never took, or one never read, is dropped then.
 const MAX_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 
-// Only while the app is on the screen, with a growing gap, and a few times per visit (about 2 min
-// in all). The next visit or launch starts again.
-const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000, 32_000, 64_000];
+// Only while the app is on the screen, with a gap growing to 2 min, for about 15 min per visit: in
+// live tests the Meta apps took minutes to answer. The next visit or launch starts again.
+const RETRY_DELAYS_MS = [
+  2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 120_000, 120_000, 120_000, 120_000, 120_000, 120_000,
+];
 
 // A frozen Meta app held a query for minutes in a live test. A check waits at most this long, which
 // is longer than a Play read with its retries, so the checks queued behind it are not held up.
