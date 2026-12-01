@@ -112,10 +112,10 @@ private fun readMetaReferrer(
   Log.d("Detour", "[Detour:ATTRIBUTION] No Meta Install Referrer from ${app.sourceApp}: ${e.message}")
 }
 
-// In live tests Facebook and Instagram did not answer the first query for minutes (Instagram asks
-// Meta's servers first), and fresh queries from the same launch got no answer either. So a read
-// waits this long, and the query runs on: a later read waits for that same query and takes its
-// answer. Below the core SDK's 10 s limit for a read again.
+// In live tests Facebook and Instagram did not answer the first query for minutes, and fresh
+// queries from the same launch got no answer either (an older Instagram runs its queries one at a
+// time). So a read waits this long, and the query runs on: a later read waits for that same query
+// and takes its answer. Below the core SDK's 10 s limit for a read again.
 private const val META_QUERY_LIMIT_MS = 5_000L
 
 // A blocked query cannot be stopped, so it runs on threads of its own, where it cannot hold up the
