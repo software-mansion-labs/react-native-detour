@@ -168,12 +168,11 @@ private suspend fun readInReaderProcess(
   val startedAt = SystemClock.elapsedRealtime()
   val call = metaQueries.async {
     runCatching {
-      context.contentResolver.call(
-        readerUri(context),
-        READER_METHOD,
-        readerCallArg(app, facebookAppId),
-        null,
-      )
+      // Unstable, because Android kills a process that holds a stable link to a provider whose
+      // process dies, and ContentResolver.call holds one: closing the reader would close the app.
+      context.contentResolver.acquireUnstableContentProviderClient(readerUri(context))?.use {
+        it.call(READER_METHOD, readerCallArg(app, facebookAppId), null)
+      }
     }
   }
   val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { call.await() }
