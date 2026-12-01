@@ -148,10 +148,26 @@ describe("identifiersForMatch", () => {
     expect(advertisingId).not.toHaveBeenCalled();
   });
 
-  it("goes without an ID read slower than the limit", async () => {
+  it("goes without an advertising ID read slower than the limit, marks it coming, keeps the rest", async () => {
     jest.useFakeTimers();
     advertisingId.mockReturnValue(new Promise(() => {}));
-    const { identifiersForMatch, ATTRIBUTION_FIELDS_TIMEOUT_MS } = await load();
+    const { identifiersForMatch, ATTRIBUTION_FIELDS_TIMEOUT_MS } = await load({
+      flags: { read_advertising_id: true, read_idfv: true },
+    });
+
+    const identifiers = identifiersForMatch("mmp");
+    await jest.advanceTimersByTimeAsync(ATTRIBUTION_FIELDS_TIMEOUT_MS);
+
+    expect(await identifiers).toEqual({ idfv: "idfv-1", advertising_id_pending: true });
+  });
+
+  it("does not mark an advertising ID it will not read", async () => {
+    jest.useFakeTimers();
+    vendorId.mockReturnValue(new Promise(() => {}));
+    const { identifiersForMatch, ATTRIBUTION_FIELDS_TIMEOUT_MS } = await load({
+      adNetworkSharing: false,
+      flags: { read_advertising_id: true, read_idfv: true },
+    });
 
     const identifiers = identifiersForMatch("mmp");
     await jest.advanceTimersByTimeAsync(ATTRIBUTION_FIELDS_TIMEOUT_MS);
@@ -208,6 +224,32 @@ describe("syncDeviceIdentifiers", () => {
 
     modules.setConsent({ purposes: { attribution: true, ad_network_sharing: false } });
     await modules.syncDeviceIdentifiers();
+    expect(sentBodies()).toEqual([{ advertising_id: null, device_id: "device" }]);
+  });
+
+  it("sends the advertising ID the match said was coming", async () => {
+    const { storage } = afterFirstMatch();
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    const { configureDeviceIdentifiers, markSentWithMatch, syncDeviceIdentifiers } = await load();
+    configureDeviceIdentifiers(storage, config);
+
+    await markSentWithMatch("device", { advertising_id_pending: true });
+    await syncDeviceIdentifiers();
+
+    expect(sentBodies()).toEqual([{ advertising_id: idfa, device_id: "device" }]);
+  });
+
+  it("tells the server there is no advertising ID when the one the match said was coming is not there", async () => {
+    const { storage } = afterFirstMatch();
+    fetchMock.mockResolvedValue({ ok: true, status: 200 });
+    advertisingId.mockResolvedValue(null);
+    const { configureDeviceIdentifiers, markSentWithMatch, syncDeviceIdentifiers } = await load();
+    configureDeviceIdentifiers(storage, config);
+
+    await markSentWithMatch("device", { advertising_id_pending: true });
+    await syncDeviceIdentifiers();
+    await syncDeviceIdentifiers();
+
     expect(sentBodies()).toEqual([{ advertising_id: null, device_id: "device" }]);
   });
 

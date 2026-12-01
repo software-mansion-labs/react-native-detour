@@ -1,6 +1,6 @@
 import { attributionMatchFieldsFor } from "../../attribution/attributionMode";
 import {
-  type DeviceIdentifiers,
+  type MatchIdentifiers,
   identifiersForMatch,
   markSentWithMatch,
 } from "../../attribution/deviceIdentifiers";
@@ -30,7 +30,7 @@ type MatchParams = Pick<RequiredConfig, "apiKey" | "appID" | "shouldUseClipboard
 type MatchAttribution = {
   sdkPackage: SdkPackage;
   fields: DetourAttributionMatchFields;
-  identifiers: DeviceIdentifiers;
+  identifiers: MatchIdentifiers;
 };
 
 // Returns null when no request is sent: the SDK is off and the referrer has no click ID.
