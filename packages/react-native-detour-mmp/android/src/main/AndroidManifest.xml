@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Its own process, so the SDK can close it when a Meta app does not answer a query: the
+         next read then starts a fresh process, which the Meta apps answered in live tests. -->
+    <provider
+      android:name="com.swmansion.detour.attribution.MetaReferrerReader"
+      android:authorities="${applicationId}.detour.metareferrer"
+      android:exported="false"
+      android:process=":detour_meta_referrer" />
+  </application>
+</manifest>
