@@ -396,7 +396,7 @@ describe("retries while the app is on the screen", () => {
     return { module, storage };
   };
 
-  it("come with a growing gap, six times per visit", async () => {
+  it("come with a gap growing to 2 min, twelve times in about 15 min per visit", async () => {
     await failingLaunch();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -407,8 +407,14 @@ describe("retries while the app is on the screen", () => {
     await jest.advanceTimersByTimeAsync(4_000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    // 2 + 4 + … + 64 s, then 2 min apart.
+    await jest.advanceTimersByTimeAsync(120_000);
     expect(fetchMock).toHaveBeenCalledTimes(7);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+
+    await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(fetchMock).toHaveBeenCalledTimes(13);
   });
 
   it("stop in the background and start again on the next visit", async () => {

@@ -2,6 +2,7 @@ package com.swmansion.detour.attribution
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import com.google.android.gms.ads.identifier.AdvertisingIdClient
 import com.google.android.gms.appset.AppSet
@@ -12,6 +13,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -20,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -109,31 +112,53 @@ private fun readMetaReferrer(
   Log.d("Detour", "[Detour:ATTRIBUTION] No Meta Install Referrer from ${app.sourceApp}: ${e.message}")
 }
 
-// In a live test a query to a Meta app never answered and held the whole read, so nothing was read
-// again until the app restarted; a fresh query then answered at once. Long enough for a Meta app to
-// start, and below the core SDK's 10 s limit for a read again.
+// In live tests Facebook and Instagram did not answer the first query for minutes (Instagram asks
+// Meta's servers first), and fresh queries from the same launch got no answer either. So a read
+// waits this long, and the query runs on: a later read waits for that same query and takes its
+// answer. Below the core SDK's 10 s limit for a read again.
 private const val META_QUERY_LIMIT_MS = 5_000L
 
-// A blocked query cannot be stopped, so it runs on past the limit on threads of its own, where it
-// cannot hold up the app's other background work. The next read starts a fresh query.
-// shortcut: a Meta app that stays stuck keeps one thread per read until the system ends the query:
-// up to 7 reads per visit, and each return to the screen starts 7 more, so the count has no cap
-// within a launch; cap the queries per app if many stuck threads show up.
+// A blocked query cannot be stopped, so it runs on threads of its own, where it cannot hold up the
+// app's other background work.
 private val metaQueries = CoroutineScope(
   SupervisorJob() + Executors.newCachedThreadPool().asCoroutineDispatcher(),
 )
+
+// One query per Meta app at a time. A finished query is taken by one read and then dropped, so the
+// next read asks again.
+private val runningMetaQueries =
+  ConcurrentHashMap<Pair<MetaApp, String>, Deferred<Result<Map<String, Any>?>>>()
 
 private suspend fun readMetaReferrerWithinLimit(
   context: Context,
   app: MetaApp,
   facebookAppId: String,
 ): Result<Map<String, Any>?> {
-  val query = metaQueries.async { readMetaReferrer(context, app, facebookAppId) }
-  return withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
-    ?: Result.failure<Map<String, Any>?>(
+  val key = app to facebookAppId
+  val query = runningMetaQueries.computeIfAbsent(key) { startMetaQuery(context, app, facebookAppId) }
+  val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
+    ?: return Result.failure<Map<String, Any>?>(
       TimeoutException("${app.sourceApp} did not answer within $META_QUERY_LIMIT_MS ms"),
     ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
+  runningMetaQueries.remove(key, query)
+  return answer
 }
+
+// Logs how long a late answer took, so a live test shows how long the Meta apps need.
+private fun startMetaQuery(context: Context, app: MetaApp, facebookAppId: String) =
+  metaQueries.async {
+    val startedAt = SystemClock.elapsedRealtime()
+    readMetaReferrer(context, app, facebookAppId).also { answer ->
+      val tookMs = SystemClock.elapsedRealtime() - startedAt
+      if (tookMs > META_QUERY_LIMIT_MS) {
+        val what = answer.fold({ if (it == null) "no touch" else "a touch" }, { "an error" })
+        Log.d(
+          "Detour",
+          "[Detour:ATTRIBUTION] ${app.sourceApp} answered late with $what after $tookMs ms",
+        )
+      }
+    }
+  }
 
 private val hasAppSetLibrary by lazy { hasClass("com.google.android.gms.appset.AppSet") }
 
