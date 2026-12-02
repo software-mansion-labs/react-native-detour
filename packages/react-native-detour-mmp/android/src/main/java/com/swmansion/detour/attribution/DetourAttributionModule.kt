@@ -145,6 +145,13 @@ private suspend fun readMetaReferrerWithinLimit(
   facebookAppId: String,
   limitMs: Long,
 ): Result<Map<String, Any>?> {
+  // With no time left a query would only start, and one a Meta app never answers stays stuck in
+  // this process, where later reads of that app would wait for it too.
+  if (limitMs <= 0) {
+    return Result.failure<Map<String, Any>?>(
+      TimeoutException("${app.sourceApp} had no time left to be read in this process"),
+    ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
+  }
   val key = app to facebookAppId
   val query = runningMetaQueries.computeIfAbsent(key) { startMetaQuery(context, app, facebookAppId) }
   val answer = withTimeoutOrNull(limitMs) { query.await() }
