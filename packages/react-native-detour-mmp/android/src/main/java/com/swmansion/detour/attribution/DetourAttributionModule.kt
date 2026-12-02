@@ -121,10 +121,10 @@ private val metaQueries = CoroutineScope(
 
 // One query per Meta app at a time. A finished query is taken by one read and then dropped, so the
 // next read asks again.
-// shortcut: a query the Meta app never answers keeps every later read of that app waiting until
-// the Meta app or this app is closed (01.12 live test: 18 min, until a restart). Asked one at a
-// time, no Meta app hung in the 02.12 tests. If hung reads show up in the field, read in a process
-// of the SDK's own that can be closed, as 2b3685e did.
+// shortcut: a query a Meta app never answers blocks every later read until the Meta app or this
+// app is closed (01.12 live test: 18 min, until a restart): reads of that app wait for it, and the
+// other apps are not asked meanwhile. Asked one at a time, no Meta app hung in the 02.12 tests. If
+// hung reads show up in the field, read in a process of the SDK's own that can be closed.
 private val runningMetaQueries =
   ConcurrentHashMap<Pair<MetaApp, String>, Deferred<Result<Map<String, Any>?>>>()
 
@@ -134,6 +134,15 @@ private suspend fun readMetaReferrerWithinLimit(
   facebookAppId: String,
 ): Result<Map<String, Any>?> {
   val key = app to facebookAppId
+  // A query that did not answer in time still runs, and asking the next app meanwhile would ask
+  // two apps at once.
+  if (runningMetaQueries[key] == null) {
+    runningMetaQueries.entries.find { it.value.isActive }?.let { (busy, _) ->
+      return Result.failure<Map<String, Any>?>(
+        TimeoutException("${app.sourceApp} not asked while ${busy.first.sourceApp} still answers"),
+      ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
+    }
+  }
   val query = runningMetaQueries.computeIfAbsent(key) { startMetaQuery(context, app, facebookAppId) }
   val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
     ?: return Result.failure<Map<String, Any>?>(
