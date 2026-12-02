@@ -45,6 +45,23 @@ describe("sdk config", () => {
     expect(gateDefault(config, "attribution")).toBe("closed");
   });
 
+  it("is known once the first fetch ends, also when it failed", async () => {
+    const { configureSdkConfig, refreshSdkConfig, whenSdkConfigKnown } = loadModule();
+    configureSdkConfig(memoryStorage().storage, "app");
+    let isKnown = false;
+    const known = whenSdkConfigKnown().then(() => {
+      isKnown = true;
+    });
+    await Promise.resolve();
+    expect(isKnown).toBe(false);
+
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 500 });
+    await refreshSdkConfig(requestConfig);
+    await known;
+    expect(isKnown).toBe(true);
+  });
+
   it("keeps server values across launches and sends the ETag back", async () => {
     const { storage } = memoryStorage();
     fetchMock.mockResolvedValueOnce({

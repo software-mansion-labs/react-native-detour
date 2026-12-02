@@ -27,7 +27,8 @@ type LoadOptions = {
   adNetworkSharing?: boolean;
   /** False: no consent passed on this launch, so the gate waits. */
   isConsentPassed?: boolean;
-  flags?: Record<string, boolean>;
+  /** null: a first launch whose first sdk/config fetch has not ended yet. */
+  flags?: Record<string, boolean> | null;
 };
 
 const applyFlags = (modules: Modules, flags: Record<string, boolean>) =>
@@ -57,7 +58,7 @@ const load = async ({
     modules.setConsent({ purposes: { attribution: true, ad_network_sharing: adNetworkSharing } });
   }
   modules.configureSdkConfig(memoryStorage().storage, "app");
-  await applyFlags(modules, flags);
+  if (flags) await applyFlags(modules, flags);
   return modules;
 };
 
@@ -159,6 +160,27 @@ describe("identifiersForMatch", () => {
     await jest.advanceTimersByTimeAsync(ATTRIBUTION_FIELDS_TIMEOUT_MS);
 
     expect(await identifiers).toEqual({ idfv: "idfv-1", advertising_id_pending: true });
+  });
+
+  it("on a first launch waits for the first sdk config and sends the advertising ID with the match", async () => {
+    jest.useFakeTimers();
+    const modules = await load({ flags: null });
+
+    const identifiers = modules.identifiersForMatch("mmp");
+    await jest.advanceTimersByTimeAsync(500);
+    await applyFlags(modules, { read_advertising_id: true });
+
+    expect(await identifiers).toEqual({ advertising_id: idfa });
+  });
+
+  it("marks the advertising ID coming when the first sdk config is later than the limit", async () => {
+    jest.useFakeTimers();
+    const { identifiersForMatch, ATTRIBUTION_FIELDS_TIMEOUT_MS } = await load({ flags: null });
+
+    const identifiers = identifiersForMatch("mmp");
+    await jest.advanceTimersByTimeAsync(ATTRIBUTION_FIELDS_TIMEOUT_MS);
+
+    expect(await identifiers).toEqual({ advertising_id_pending: true });
   });
 
   it("does not mark an advertising ID it will not read", async () => {
