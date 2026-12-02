@@ -3,7 +3,12 @@ import { AppState } from "react-native";
 import { onConsentInputsChange } from "../consent/changes";
 import { decideNow } from "../consent/consentGate";
 import { DetourPurpose } from "../consent/purposes";
-import { getSdkConfig, isFeatureOn, isSdkConfigKnown } from "../consent/sdkConfig";
+import {
+  getSdkConfig,
+  isFeatureOn,
+  isSdkConfigKnown,
+  whenSdkConfigKnown,
+} from "../consent/sdkConfig";
 import { getDeviceId } from "../identity/deviceId";
 import type { DetourStorage } from "../links/types";
 import { checkIsFirstEntrance } from "../links/utils/appEntrance";
@@ -104,24 +109,36 @@ const readAdvertisingId = async (provider: DetourAttributionProvider) => {
 
 type IdentifierReadsRunning = { [Name in keyof IdentifierReads]: Promise<IdentifierReads[Name]> };
 
-/** Each identifier on its own, so one failed read leaves the others as they are. */
-const startDeviceIdentifierReads = (): Partial<IdentifierReadsRunning> => {
+/**
+ * Each identifier on its own, so one failed read leaves the others as they are. Before the first
+ * config each read ends at once as unknown; `waitForConfig` makes it wait for the config instead.
+ */
+const startDeviceIdentifierReads = ({
+  waitForConfig,
+}: {
+  waitForConfig: boolean;
+}): Partial<IdentifierReadsRunning> => {
   const provider = currentAttributionProvider();
   if (!provider) return {};
+  const read = <T>(label: string, readOne: () => Promise<T>) =>
+    readOrUnknown(label, async () => {
+      if (waitForConfig) await whenSdkConfigKnown();
+      return readOne();
+    });
   // An mmp request already has consent to attribution, which the IDFV and the App Set ID need.
   return {
-    advertising_id: readOrUnknown("Advertising ID", () => readAdvertisingId(provider)),
-    idfv: readOrUnknown("IDFV", () =>
-      readBehindFlag(READ_IDFV_FLAG, provider.vendorId?.bind(provider)),
-    ),
-    app_set_id: readOrUnknown("App Set ID", () =>
+    advertising_id: read("Advertising ID", () => readAdvertisingId(provider)),
+    idfv: read("IDFV", () => readBehindFlag(READ_IDFV_FLAG, provider.vendorId?.bind(provider))),
+    app_set_id: read("App Set ID", () =>
       readBehindFlag(READ_APP_SET_ID_FLAG, provider.appSetId?.bind(provider)),
     ),
   };
 };
 
+// Does not wait for the config: with the SDK off on a first launch it never comes, and a sync
+// waiting for it would hold every later one. The sync after the first fetch sends what is known.
 const readDeviceIdentifiers = async (): Promise<IdentifierReads> => {
-  const reads = Object.entries(startDeviceIdentifierReads());
+  const reads = Object.entries(startDeviceIdentifierReads({ waitForConfig: false }));
   const values = await Promise.all(reads.map(([, read]) => read));
   return Object.fromEntries(reads.map(([name], index) => [name, values[index]])) as IdentifierReads;
 };
@@ -134,10 +151,12 @@ export type MatchIdentifiers = DeviceIdentifiers & { advertising_id_pending?: tr
  * `ATTRIBUTION_FIELDS_TIMEOUT_MS`, so a slow read does not drop the provider's fields. One read
  * later goes to sdk/device-identifiers after the match. An advertising ID still being read is
  * marked, so the server holds the install postback until it comes: networks match installs by it.
+ * The reads wait for the first config, which on a first launch can come after the consent that
+ * starts the match.
  */
 export const identifiersForMatch = async (sdkPackage: SdkPackage): Promise<MatchIdentifiers> => {
   if (sdkPackage !== "mmp") return {};
-  const reads = startDeviceIdentifierReads();
+  const reads = startDeviceIdentifierReads({ waitForConfig: true });
   const done: Record<string, unknown> = {};
   await resolveWithin(
     Promise.all(
