@@ -41,8 +41,16 @@ class DetourAttributionModule : Module() {
     AsyncFunction("metaInstallReferrer") Coroutine { facebookAppId: String ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
       val reads = MetaApp.entries.map { app ->
+        // This process gets only what the reader process left of the app's limit, so the three
+        // apps stay below the core SDK's 10 s limit also when the reader process fails.
+        val deadline = SystemClock.elapsedRealtime() + META_QUERY_LIMIT_MS
         readInReaderProcess(context, app, facebookAppId)
-          ?: readMetaReferrerWithinLimit(context, app, facebookAppId)
+          ?: readMetaReferrerWithinLimit(
+            context,
+            app,
+            facebookAppId,
+            limitMs = deadline - SystemClock.elapsedRealtime(),
+          )
       }
       if (reads.any { it.exceptionOrNull() is ReaderDidNotAnswer }) closeReaderProcess(context)
       reads.mapNotNull { it.getOrNull() }.maxByOrNull { it["actual_timestamp"] as Long }
@@ -135,12 +143,13 @@ private suspend fun readMetaReferrerWithinLimit(
   context: Context,
   app: MetaApp,
   facebookAppId: String,
+  limitMs: Long,
 ): Result<Map<String, Any>?> {
   val key = app to facebookAppId
   val query = runningMetaQueries.computeIfAbsent(key) { startMetaQuery(context, app, facebookAppId) }
-  val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
+  val answer = withTimeoutOrNull(limitMs) { query.await() }
     ?: return Result.failure<Map<String, Any>?>(
-      TimeoutException("${app.sourceApp} did not answer within $META_QUERY_LIMIT_MS ms"),
+      TimeoutException("${app.sourceApp} did not answer within $limitMs ms"),
     ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
   runningMetaQueries.remove(key, query)
   return answer
