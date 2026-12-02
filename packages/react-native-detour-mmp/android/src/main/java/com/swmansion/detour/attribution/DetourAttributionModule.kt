@@ -1,9 +1,7 @@
 package com.swmansion.detour.attribution
 
-import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
-import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import com.google.android.gms.ads.identifier.AdvertisingIdClient
@@ -36,23 +34,10 @@ class DetourAttributionModule : Module() {
     // One app at a time, in Meta's order: Facebook's provider asks Instagram's while it answers,
     // and in a live test both hung for minutes when they were asked at once. With no touch found,
     // a read that failed or did not answer in time rejects, so the core SDK reads again later; an
-    // app that is missing or has nothing answers null. The reader process asks first (see
-    // MetaReferrerReader); this process asks only when the reader process cannot be used.
+    // app that is missing or has nothing answers null.
     AsyncFunction("metaInstallReferrer") Coroutine { facebookAppId: String ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val reads = MetaApp.entries.map { app ->
-        // This process gets only what the reader process left of the app's limit, so the three
-        // apps stay below the core SDK's 10 s limit also when the reader process fails.
-        val deadline = SystemClock.elapsedRealtime() + META_QUERY_LIMIT_MS
-        readInReaderProcess(context, app, facebookAppId)
-          ?: readMetaReferrerWithinLimit(
-            context,
-            app,
-            facebookAppId,
-            limitMs = deadline - SystemClock.elapsedRealtime(),
-          )
-      }
-      if (reads.any { it.exceptionOrNull() is ReaderDidNotAnswer }) closeReaderProcess(context)
+      val reads = MetaApp.entries.map { readMetaReferrerWithinLimit(context, it, facebookAppId) }
       reads.mapNotNull { it.getOrNull() }.maxByOrNull { it["actual_timestamp"] as Long }
         ?: reads.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
     }
@@ -89,7 +74,7 @@ private fun readAdvertisingId(context: Context): String? {
   return info.id?.lowercase()?.takeIf { it.isNotBlank() && it != ZERO_ADVERTISING_ID }
 }
 
-internal enum class MetaApp(val authority: String, val sourceApp: String) {
+private enum class MetaApp(val authority: String, val sourceApp: String) {
   FACEBOOK("com.facebook.katana.provider.InstallReferrerProvider", "facebook"),
   INSTAGRAM("com.instagram.contentprovider.InstallReferrerProvider", "instagram"),
   FACEBOOK_LITE("com.facebook.lite.provider.InstallReferrerProvider", "facebook_lite"),
@@ -99,7 +84,7 @@ internal enum class MetaApp(val authority: String, val sourceApp: String) {
 // (read 19.11.2026). Without the app, a supported app version or the app's <queries> entries there
 // is nothing to read (null), and that is not an error. An exception is: the Meta app's process can
 // die during the query.
-internal fun readMetaReferrer(
+private fun readMetaReferrer(
   context: Context,
   app: MetaApp,
   facebookAppId: String,
@@ -136,6 +121,10 @@ private val metaQueries = CoroutineScope(
 
 // One query per Meta app at a time. A finished query is taken by one read and then dropped, so the
 // next read asks again.
+// shortcut: a query a Meta app never answers blocks every later read until the Meta app or this
+// app is closed (01.12 live test: 18 min, until a restart): reads of that app wait for it, and the
+// other apps are not asked meanwhile. Asked one at a time, no Meta app hung in the 02.12 tests. If
+// hung reads show up in the field, read in a process of the SDK's own that can be closed.
 private val runningMetaQueries =
   ConcurrentHashMap<Pair<MetaApp, String>, Deferred<Result<Map<String, Any>?>>>()
 
@@ -143,93 +132,34 @@ private suspend fun readMetaReferrerWithinLimit(
   context: Context,
   app: MetaApp,
   facebookAppId: String,
-  limitMs: Long,
 ): Result<Map<String, Any>?> {
-  // With no time left a query would only start, and one a Meta app never answers stays stuck in
-  // this process, where later reads of that app would wait for it too.
-  if (limitMs <= 0) {
-    return Result.failure<Map<String, Any>?>(
-      TimeoutException("${app.sourceApp} had no time left to be read in this process"),
-    ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
-  }
   val key = app to facebookAppId
+  // A query that did not answer in time still runs, and asking the next app meanwhile would ask
+  // two apps at once.
+  if (runningMetaQueries[key] == null) {
+    runningMetaQueries.entries.find { it.value.isActive }?.let { (busy, _) ->
+      return Result.failure<Map<String, Any>?>(
+        TimeoutException("${app.sourceApp} not asked while ${busy.first.sourceApp} still answers"),
+      ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
+    }
+  }
   val query = runningMetaQueries.computeIfAbsent(key) { startMetaQuery(context, app, facebookAppId) }
-  val answer = withTimeoutOrNull(limitMs) { query.await() }
+  val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
     ?: return Result.failure<Map<String, Any>?>(
-      TimeoutException("${app.sourceApp} did not answer within $limitMs ms"),
+      TimeoutException("${app.sourceApp} did not answer within $META_QUERY_LIMIT_MS ms"),
     ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
   runningMetaQueries.remove(key, query)
   return answer
 }
 
-private class ReaderDidNotAnswer(message: String) : TimeoutException(message)
-
-/**
- * The app's read in the reader process, or null when that process cannot be used (it failed to
- * start, say), so this process reads instead. Every outcome is logged with its time, so a live
- * test shows which way gets Meta's answer.
- */
-private suspend fun readInReaderProcess(
-  context: Context,
-  app: MetaApp,
-  facebookAppId: String,
-): Result<Map<String, Any>?>? {
-  val startedAt = SystemClock.elapsedRealtime()
-  val call = metaQueries.async {
-    runCatching {
-      // Unstable, because Android kills a process that holds a stable link to a provider whose
-      // process dies, and ContentResolver.call holds one: closing the reader would close the app.
-      context.contentResolver.acquireUnstableContentProviderClient(readerUri(context))?.use {
-        it.call(READER_METHOD, readerCallArg(app, facebookAppId), null)
-      }
-    }
-  }
-  val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { call.await() }
-    ?: return Result.failure<Map<String, Any>?>(
-      ReaderDidNotAnswer(
-        "${app.sourceApp} did not answer the reader process within $META_QUERY_LIMIT_MS ms",
-      ),
-    ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
-  val bundle = answer.getOrElse { e ->
-    Log.d("Detour", "[Detour:ATTRIBUTION] Reader process unavailable, reading here: ${e.message}")
-    return null
-  } ?: return null
-  return readResultOf(bundle, app).also { read ->
-    val what = read.fold({ if (it == null) "no touch" else "a touch" }, { "an error" })
-    val tookMs = SystemClock.elapsedRealtime() - startedAt
-    Log.d(
-      "Detour",
-      "[Detour:ATTRIBUTION] ${app.sourceApp} answered the reader process with $what after $tookMs ms",
-    )
-  }
-}
-
-// A query a Meta app never answers ends only with the process that asked: closing the reader
-// process frees the threads still waiting on it, and the next read starts a fresh process.
-private fun closeReaderProcess(context: Context) {
-  val processName = context.packageName + READER_PROCESS_SUFFIX
-  val activityManager = context.getSystemService(ActivityManager::class.java) ?: return
-  activityManager.runningAppProcesses
-    ?.filter { it.processName == processName }
-    ?.forEach { process ->
-      Log.d("Detour", "[Detour:ATTRIBUTION] Closing the reader process ${process.pid}")
-      Process.killProcess(process.pid)
-    }
-}
-
-// Logs how long a late answer took, so a live test shows how long the Meta apps need.
+// Logs how long each answer took, so a live test shows how long the Meta apps need.
 private fun startMetaQuery(context: Context, app: MetaApp, facebookAppId: String) =
   metaQueries.async {
     val startedAt = SystemClock.elapsedRealtime()
     readMetaReferrer(context, app, facebookAppId).also { answer ->
       val tookMs = SystemClock.elapsedRealtime() - startedAt
-      if (tookMs > META_QUERY_LIMIT_MS) {
-        val what = answer.fold({ if (it == null) "no touch" else "a touch" }, { "an error" })
-        Log.d(
-          "Detour",
-          "[Detour:ATTRIBUTION] ${app.sourceApp} answered late with $what after $tookMs ms",
-        )
-      }
+      val what = answer.fold({ if (it == null) "no touch" else "a touch" }, { "an error" })
+      Log.d("Detour", "[Detour:ATTRIBUTION] ${app.sourceApp} answered with $what after $tookMs ms")
     }
   }
 
