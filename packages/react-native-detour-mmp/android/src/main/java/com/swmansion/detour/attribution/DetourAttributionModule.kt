@@ -2,6 +2,7 @@ package com.swmansion.detour.attribution
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import com.google.android.gms.ads.identifier.AdvertisingIdClient
 import com.google.android.gms.appset.AppSet
@@ -11,12 +12,18 @@ import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 class DetourAttributionModule : Module() {
   override fun definition() = ModuleDefinition {
@@ -24,16 +31,13 @@ class DetourAttributionModule : Module() {
 
     // PROVISIONAL: Meta's sample reads only the first app it finds. Each app keeps its own last
     // touch, so all are read and the latest one wins, as the last touch before the install.
-    // Each query can start a Meta app that is not running, so the apps are asked at once to stay
-    // within the core SDK's 2 s limit. With no touch found, a read that failed rejects, so the core
-    // SDK reads again on a later launch; an app that is missing or has nothing answers null.
+    // One app at a time, in Meta's order: Facebook's provider asks Instagram's while it answers,
+    // and in a live test both hung for minutes when they were asked at once. With no touch found,
+    // a read that failed or did not answer in time rejects, so the core SDK reads again later; an
+    // app that is missing or has nothing answers null.
     AsyncFunction("metaInstallReferrer") Coroutine { facebookAppId: String ->
       val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
-      val reads = coroutineScope {
-        MetaApp.entries
-          .map { app -> async(Dispatchers.IO) { readMetaReferrer(context, app, facebookAppId) } }
-          .awaitAll()
-      }
+      val reads = MetaApp.entries.map { readMetaReferrerWithinLimit(context, it, facebookAppId) }
       reads.mapNotNull { it.getOrNull() }.maxByOrNull { it["actual_timestamp"] as Long }
         ?: reads.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
     }
@@ -101,6 +105,63 @@ private fun readMetaReferrer(
 }.onFailure { e ->
   Log.d("Detour", "[Detour:ATTRIBUTION] No Meta Install Referrer from ${app.sourceApp}: ${e.message}")
 }
+
+// In live tests Facebook and Instagram did not answer the first query for minutes, and fresh
+// queries from the same launch got no answer either (an older Instagram runs its queries one at a
+// time). So a read waits this long, and the query runs on: a later read waits for that same query
+// and takes its answer. The apps are asked one at a time, so the three limits stay below the core
+// SDK's 10 s limit for a read again. A Meta app started by the query answered in under 1 s.
+private const val META_QUERY_LIMIT_MS = 3_000L
+
+// A blocked query cannot be stopped, so it runs on threads of its own, where it cannot hold up the
+// app's other background work.
+private val metaQueries = CoroutineScope(
+  SupervisorJob() + Executors.newCachedThreadPool().asCoroutineDispatcher(),
+)
+
+// One query per Meta app at a time. A finished query is taken by one read and then dropped, so the
+// next read asks again.
+// shortcut: a query a Meta app never answers blocks every later read until the Meta app or this
+// app is closed (01.12 live test: 18 min, until a restart): reads of that app wait for it, and the
+// other apps are not asked meanwhile. Asked one at a time, no Meta app hung in the 02.12 tests. If
+// hung reads show up in the field, read in a process of the SDK's own that can be closed.
+private val runningMetaQueries =
+  ConcurrentHashMap<Pair<MetaApp, String>, Deferred<Result<Map<String, Any>?>>>()
+
+private suspend fun readMetaReferrerWithinLimit(
+  context: Context,
+  app: MetaApp,
+  facebookAppId: String,
+): Result<Map<String, Any>?> {
+  val key = app to facebookAppId
+  // A query that did not answer in time still runs, and asking the next app meanwhile would ask
+  // two apps at once.
+  if (runningMetaQueries[key] == null) {
+    runningMetaQueries.entries.find { it.value.isActive }?.let { (busy, _) ->
+      return Result.failure<Map<String, Any>?>(
+        TimeoutException("${app.sourceApp} not asked while ${busy.first.sourceApp} still answers"),
+      ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
+    }
+  }
+  val query = runningMetaQueries.computeIfAbsent(key) { startMetaQuery(context, app, facebookAppId) }
+  val answer = withTimeoutOrNull(META_QUERY_LIMIT_MS) { query.await() }
+    ?: return Result.failure<Map<String, Any>?>(
+      TimeoutException("${app.sourceApp} did not answer within $META_QUERY_LIMIT_MS ms"),
+    ).onFailure { e -> Log.d("Detour", "[Detour:ATTRIBUTION] ${e.message}") }
+  runningMetaQueries.remove(key, query)
+  return answer
+}
+
+// Logs how long each answer took, so a live test shows how long the Meta apps need.
+private fun startMetaQuery(context: Context, app: MetaApp, facebookAppId: String) =
+  metaQueries.async {
+    val startedAt = SystemClock.elapsedRealtime()
+    readMetaReferrer(context, app, facebookAppId).also { answer ->
+      val tookMs = SystemClock.elapsedRealtime() - startedAt
+      val what = answer.fold({ if (it == null) "no touch" else "a touch" }, { "an error" })
+      Log.d("Detour", "[Detour:ATTRIBUTION] ${app.sourceApp} answered with $what after $tookMs ms")
+    }
+  }
 
 private val hasAppSetLibrary by lazy { hasClass("com.google.android.gms.appset.AppSet") }
 

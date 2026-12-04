@@ -55,6 +55,10 @@ let cached: Cached | null = null;
 let current: SdkConfig = FALLBACK_SDK_CONFIG;
 let loading: Promise<void> | null = null;
 let hasFetchEnded = false;
+let markConfigKnown = () => {};
+const configKnown = new Promise<void>((resolve) => {
+  markConfigKnown = resolve;
+});
 
 const readCache = async () => {
   if (!storage) return;
@@ -87,6 +91,16 @@ export const configureSdkConfig = (userStorage: DetourStorage, userAppID: string
 /** False on a first launch until the first `sdk/config` fetch ends. */
 export const isSdkConfigKnown = () => cached !== null || hasFetchEnded;
 
+/**
+ * Resolves once the config is known: at once with a cached one, else when the first fetch ends.
+ * With the SDK off the first launch does not fetch, so it does not resolve: wait on it only with
+ * a time limit.
+ */
+export const whenSdkConfigKnown = async () => {
+  await loading;
+  if (!isSdkConfigKnown()) await configKnown;
+};
+
 // On a first launch nothing is cached, and the fallback opens analytics. Until the first fetch
 // ends, every gate is closed instead, so an app the server keeps closed sends nothing before consent.
 const UNTIL_FIRST_FETCH: SdkConfig = { ...FALLBACK_SDK_CONFIG, consentGateDefaults: {} };
@@ -113,6 +127,7 @@ export const applySdkConfig = async (body: unknown, etag: string | null): Promis
   const changed = JSON.stringify(config) !== JSON.stringify(current);
   current = config;
   cached = { appID, etag, body };
+  markConfigKnown();
   try {
     await storage?.setItem(StorageKeys.SDK_CONFIG_KEY, JSON.stringify(cached));
   } catch (error) {
@@ -128,6 +143,7 @@ export const refreshSdkConfig = async (config: DetourRequestConfig): Promise<boo
     return await fetchSdkConfig(config);
   } finally {
     hasFetchEnded = true;
+    markConfigKnown();
   }
 };
 
