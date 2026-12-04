@@ -1,5 +1,3 @@
-import { AppState } from "react-native";
-
 import { onConsentInputsChange } from "../consent/changes";
 import { decideNow } from "../consent/consentGate";
 import { DetourPurpose } from "../consent/purposes";
@@ -20,6 +18,7 @@ import { isStarted, whenStarted } from "../start";
 import { resolveWithin } from "../utils/resolveWithin";
 import { ATTRIBUTION_FIELDS_TIMEOUT_MS, currentAttributionProvider } from "./attributionMode";
 import { isFirstMatchRunning, onFirstMatchEnd } from "./firstMatch";
+import { RETRY_DELAYS_MS, createRetryWhileActive } from "./retryWhileActive";
 import { sdkPackageForRequest } from "./sdkPackage";
 import type { DetourAdvertisingId, DetourAppSetId, DetourAttributionProvider } from "./types";
 
@@ -202,17 +201,18 @@ const saveSentHashes = async (deviceId: string, hashes: Hashes) => {
 };
 
 // After the first match, so the server has the install to attach them to; only as mmp, because
-// the server keeps nothing from core. With the SDK off the package is core too.
-const syncOnce = async () => {
-  if (!storage || !requestConfig || !isStarted() || isFirstMatchRunning()) return;
-  if (await checkIsFirstEntrance(storage)) return;
+// the server keeps nothing from core. With the SDK off the package is core too. True when the
+// request did not reach the server or the server asked to try later.
+const syncOnce = async (): Promise<boolean> => {
+  if (!storage || !requestConfig || !isStarted() || isFirstMatchRunning()) return false;
+  if (await checkIsFirstEntrance(storage)) return false;
   const sdkPackage = await sdkPackageForRequest();
-  if (sdkPackage !== "mmp") return;
+  if (sdkPackage !== "mmp") return false;
   const deviceId = await getDeviceId(storage);
   const current = await readDeviceIdentifiers();
   const { fields, hashes } = identifierChanges(current, await loadSentHashes(deviceId));
   if (isAdvertisingIdAwaited && current.advertising_id === null) fields.advertising_id = null;
-  if (Object.keys(fields).length === 0) return;
+  if (Object.keys(fields).length === 0) return false;
 
   const response = await detourFetch("sdkDeviceIdentifiers", {
     config: requestConfig,
@@ -222,7 +222,7 @@ const syncOnce = async () => {
     console.warn("🔗[Detour:ATTRIBUTION] sdk/device-identifiers send failed:", error);
     return null;
   });
-  if (!response || isRetryableStatus(response.status)) return;
+  if (!response || isRetryableStatus(response.status)) return true;
   if (!response.ok) {
     // The server will not take this state, so it waits until the state changes. A 404 too: this
     // is sent only after the first match, so an install the server lacks will not come.
@@ -230,6 +230,7 @@ const syncOnce = async () => {
   }
   if (current.advertising_id !== undefined) isAdvertisingIdAwaited = false;
   await saveSentHashes(deviceId, hashes);
+  return false;
 };
 
 /**
@@ -249,15 +250,23 @@ export const markSentWithMatch = async (
 export const syncDeviceIdentifiers = () => {
   syncing = syncing
     .then(syncOnce)
+    // The backend waits for a late IDFA only for a while before the install postback, so a failed
+    // send is tried again on this visit instead of on the next one.
+    .then((shouldRetry) => {
+      if (shouldRetry) retries.retryLater();
+    })
     .catch((error) =>
       console.warn("🔗[Detour:ATTRIBUTION] Failed to send device identifiers:", error),
     );
   return syncing;
 };
 
+const retries = createRetryWhileActive(RETRY_DELAYS_MS, syncDeviceIdentifiers);
+
 /**
  * Set when `DetourProvider` mounts. Sends after the start, after the first match, after a consent
- * change and when the app becomes active, which on iOS also follows the ATT prompt.
+ * change and when the app becomes active, which on iOS also follows the ATT prompt. A send that
+ * failed is tried again while the app stays on the screen.
  */
 export const configureDeviceIdentifiers = (
   userStorage: DetourStorage,
@@ -269,8 +278,6 @@ export const configureDeviceIdentifiers = (
   isSubscribed = true;
   onFirstMatchEnd(syncDeviceIdentifiers);
   onConsentInputsChange(syncDeviceIdentifiers);
-  AppState.addEventListener("change", (state) => {
-    if (state === "active") syncDeviceIdentifiers();
-  });
+  retries.listen();
   whenStarted().then(syncDeviceIdentifiers);
 };
