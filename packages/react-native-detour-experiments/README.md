@@ -74,6 +74,14 @@ const { enabled } = useFeatureFlag(DarkMode);
 
 `init` and `login` need a terminal. Before the first experiment or flag, an owner or admin of your Organization accepts the Experiments terms in the dashboard's Experiments tab. A coding agent runs the other steps through the MCP server. See [MCP Quickstart](https://detour.swmansion.com/docs/experiments/getting-started/mcp-quickstart/).
 
+### Forcing a variant from a deep link
+
+In a development build, a deep link with `detour_experiments_force=<Key>:<Variant>` sets the variant for that launch. `detour capture` uses it. The link is still a deep link: Expo Router, and an app that routes the `link` of `@swmansion/react-native-detour`, open the route it names. A link with no path, such as `myapp://?detour_experiments_force=PromoBanner%3AB`, names `/` and opens the home screen. To force a variant on the screen the app shows, name that screen's route:
+
+```txt
+myapp://checkout?detour_experiments_force=PromoBanner%3AB
+```
+
 ## Guides
 
 - [Add a Feature Flag](https://detour.swmansion.com/docs/experiments/getting-started/add-a-flag/)

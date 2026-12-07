@@ -13,6 +13,20 @@ describe("parseForcedVariants", () => {
     );
   });
 
+  // The README tells developers to name the screen's route, so the variant must not depend on it.
+  test("reads the variant with a route and without a path alike", () => {
+    const forced = { pr75_main: "B" };
+    assert.deepEqual(
+      parseForcedVariants("myapp://checkout?detour_experiments_force=pr75_main:B"),
+      forced,
+    );
+    assert.deepEqual(parseForcedVariants("myapp://?detour_experiments_force=pr75_main:B"), forced);
+    assert.deepEqual(
+      parseForcedVariants("myapp://playlist/37i9?detour_experiments_force=pr75_main%3AB"),
+      forced,
+    );
+  });
+
   test("ignores a value that is not one capital letter", () => {
     assert.deepEqual(parseForcedVariants("myapp://home?detour_experiments_force=promo:b"), {});
     assert.deepEqual(parseForcedVariants("myapp://home?detour_experiments_force=promo:AB"), {});
