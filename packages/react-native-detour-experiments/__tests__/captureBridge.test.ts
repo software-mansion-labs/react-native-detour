@@ -13,7 +13,7 @@ describe("parseForcedVariants", () => {
     );
   });
 
-  // The README tells developers to name the screen's route, so the variant must not depend on it.
+  // The README says to put the screen's route in the link, so the route must not change the variant.
   test("reads the variant with a route and without a path alike", () => {
     const forced = { pr75_main: "B" };
     assert.deepEqual(

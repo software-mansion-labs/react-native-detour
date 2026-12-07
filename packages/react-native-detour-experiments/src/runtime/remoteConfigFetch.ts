@@ -14,7 +14,6 @@ export type FetchRemoteConfigOptions = {
   apiKey?: string | undefined;
   appId?: string | undefined;
   url?: string | undefined;
-  // "no-cache" asks the server, never the device's HTTP cache.
   cache?: RemoteConfigFetchCache | undefined;
   fetchImpl?: typeof fetch | undefined;
 };
@@ -34,14 +33,12 @@ type FetchOutcome = { payload: RemoteConfigPayload | null; accessLost: boolean }
 
 const NO_PAYLOAD: FetchOutcome = { payload: null, accessLost: false };
 
-// The `_` name is the one whatwg-fetch uses for `no-cache`, so either one replaces the other.
+// whatwg-fetch adds the same `_` param for `no-cache`, so we replace it instead of adding a second one.
 const CACHE_BUSTING_PARAM = /([?&])_=[^&]*/;
 
-// `cache: "no-cache"` alone does not reach the device cache. Expo replaces `fetch` with
-// `expo/fetch`, which ignores `cache`: it goes through `URLCache.shared` on iOS and the OkHttp
-// cache of React Native on Android, and both answer within the server's `max-age`. A URL no
-// earlier response was stored under goes to the server. A query parameter, not a header, because
-// a `Cache-Control` request header would need a CORS preflight on the web.
+// Expo's `fetch` ignores `cache: "no-cache"`, so the device HTTP cache (URLCache on iOS, OkHttp on
+// Android) still answers until `max-age` runs out. A new URL is never in that cache. We use a query
+// param, not a `Cache-Control` header, because the header needs a CORS preflight on the web.
 export function withCacheBusting(url: string, now: number = Date.now()): string {
   if (CACHE_BUSTING_PARAM.test(url)) return url.replace(CACHE_BUSTING_PARAM, `$1_=${now}`);
   return `${url}${url.includes("?") ? "&" : "?"}_=${now}`;

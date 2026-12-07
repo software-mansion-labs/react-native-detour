@@ -263,7 +263,7 @@ describe("DetourExperimentsProvider with enabled={false}", () => {
   });
 });
 
-// Pausing stops exposures, not outcomes: an outcome is an App Event, and the stats decide what counts.
+// Pausing stops exposures, not outcomes. The server decides which outcomes count.
 describe("an outcome while the experiment is paused", () => {
   const realFetch = globalThis.fetch;
   let renderer: ReactTestRenderer | null = null;
