@@ -262,3 +262,85 @@ describe("DetourExperimentsProvider with enabled={false}", () => {
     );
   });
 });
+
+// Pausing stops exposures, not outcomes: an outcome is an App Event, and the stats decide what counts.
+describe("an outcome while the experiment is paused", () => {
+  const realFetch = globalThis.fetch;
+  let renderer: ReactTestRenderer | null = null;
+
+  beforeEach(() => {
+    process.env["NODE_ENV"] = "test";
+    setDetourModuleForTests(() => null);
+  });
+
+  afterEach(async () => {
+    if (renderer) {
+      await act(async () => renderer?.unmount());
+      renderer = null;
+    }
+    globalThis.fetch = realFetch;
+    resetLaunchForTests();
+    resetSessionForTests();
+    resetRemoteConfigCacheForTests();
+    resetRemoteConfigFetchForTests();
+    resetDeviceIdForTests();
+  });
+
+  const Paused = defineExperiment({ key: "paused_promo", variants: ["A", "B"], metrics: ["buy"] });
+
+  function Buyer({ sources }: { sources: string[] }) {
+    const { source, logOutcome } = useExperiment(Paused);
+    sources.push(source);
+    React.useEffect(() => {
+      if (source === "paused") logOutcome({ metric: "buy" });
+    }, [source, logOutcome]);
+    return null;
+  }
+
+  test("is sent on control with the source paused, and no exposure is", async () => {
+    const s = spies();
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          ...payload,
+          experiments: {
+            paused_promo: {
+              status: "paused",
+              enabled: false,
+              rolloutPercent: 100,
+              variants: ["A", "B"],
+              winner: null,
+            },
+          },
+        }),
+        { status: 200 },
+      )) as unknown as typeof fetch;
+    const sources: string[] = [];
+
+    await act(async () => {
+      renderer = create(
+        React.createElement(
+          DetourExperimentsProvider,
+          {
+            registry: defineRegistry([Paused]),
+            onLogEvent: s.onLogEvent,
+            detourConfig: { apiKey: "key", appID: "app", storage: s.storage },
+          },
+          React.createElement(Buyer, { sources }),
+        ),
+      );
+    });
+    await settle();
+
+    assert.equal(sources.at(-1), "paused");
+    assert.deepEqual(
+      s.events.map(({ type, experimentKey, variant, source }) => ({
+        type,
+        experimentKey,
+        variant,
+        source,
+      })),
+      [{ type: "outcome", experimentKey: "paused_promo", variant: "A", source: "paused" }],
+    );
+  });
+});

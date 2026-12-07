@@ -74,6 +74,10 @@ const { enabled } = useFeatureFlag(DarkMode);
 
 `init` and `login` need a terminal. Before the first experiment or flag, an owner or admin of your Organization accepts the Experiments terms in the dashboard's Experiments tab. A coding agent runs the other steps through the MCP server. See [MCP Quickstart](https://detour.swmansion.com/docs/experiments/getting-started/mcp-quickstart/).
 
+### Outcomes while an experiment is paused
+
+`logOutcome` sends the outcome whatever decided the variant: also while the experiment is paused, with `source: "paused"` and the control variant. Pausing stops new exposures, not outcomes. An outcome is an App Event, and Detour counts it only for a device that has an exposure, under the variant of that device's first counted exposure. So an outcome logged during a pause counts for a device exposed before the pause, under the variant it was exposed to.
+
 ### Forcing a variant from a deep link
 
 In a development build, a deep link with `detour_experiments_force=<Key>:<Variant>` sets the variant for that launch. `detour capture` uses it. The link is still a deep link: Expo Router, and an app that routes the `link` of `@swmansion/react-native-detour`, open the route it names. A link with no path, such as `myapp://?detour_experiments_force=PromoBanner%3AB`, names `/` and opens the home screen. To force a variant on the screen the app shows, name that screen's route:
