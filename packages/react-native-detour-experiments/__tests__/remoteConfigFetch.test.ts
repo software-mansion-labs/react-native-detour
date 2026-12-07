@@ -9,6 +9,7 @@ import {
 import {
   refreshRemoteConfig,
   resetRemoteConfigFetchForTests,
+  withCacheBusting,
 } from "../src/runtime/remoteConfigFetch";
 
 const payload = {
@@ -51,5 +52,47 @@ describe("refreshRemoteConfig", () => {
 
     assert.equal(result.changed, false);
     assert.equal(readCachedRemoteConfig()?.version, 2);
+  });
+});
+
+describe("the HTTP cache", () => {
+  afterEach(() => {
+    resetRemoteConfigCacheForTests();
+    resetRemoteConfigFetchForTests();
+  });
+
+  const recordUrls = (urls: string[]) =>
+    (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify(payload), { status: 200 });
+    }) as unknown as typeof fetch;
+
+  test('"no-cache" asks for a URL no earlier response was stored under', async () => {
+    const urls: string[] = [];
+    const url = "https://example.test/api/experiments/remote-config";
+    await refreshRemoteConfig({ url, cache: "no-cache", fetchImpl: recordUrls(urls) });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await refreshRemoteConfig({ url, cache: "no-cache", fetchImpl: recordUrls(urls) });
+
+    assert.equal(urls.length, 2);
+    for (const requested of urls)
+      assert.match(requested, /^https:\/\/example\.test\/api\/experiments\/remote-config\?_=\d+$/);
+    assert.notEqual(urls[0], urls[1]);
+  });
+
+  test('"default" and no option keep the URL, so the HTTP cache can answer', async () => {
+    const urls: string[] = [];
+    const url = "https://example.test/api/experiments/remote-config";
+    await refreshRemoteConfig({ url, cache: "default", fetchImpl: recordUrls(urls) });
+    await refreshRemoteConfig({ url, fetchImpl: recordUrls(urls) });
+
+    assert.deepEqual(urls, [url, url]);
+  });
+
+  test("the parameter joins a query and replaces an earlier one", () => {
+    assert.equal(withCacheBusting("https://x.test/c", 5), "https://x.test/c?_=5");
+    assert.equal(withCacheBusting("https://x.test/c?a=1", 5), "https://x.test/c?a=1&_=5");
+    assert.equal(withCacheBusting("https://x.test/c?_=1&a=1", 5), "https://x.test/c?_=5&a=1");
+    assert.equal(withCacheBusting("https://x.test/c?a=1&_=1", 5), "https://x.test/c?a=1&_=5");
   });
 });

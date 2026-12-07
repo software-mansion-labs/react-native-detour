@@ -14,6 +14,7 @@ export type FetchRemoteConfigOptions = {
   apiKey?: string | undefined;
   appId?: string | undefined;
   url?: string | undefined;
+  // "no-cache" asks the server, never the device's HTTP cache.
   cache?: RemoteConfigFetchCache | undefined;
   fetchImpl?: typeof fetch | undefined;
 };
@@ -32,6 +33,19 @@ const ACCESS_LOST_STATUSES = new Set([401, 403, 404]);
 type FetchOutcome = { payload: RemoteConfigPayload | null; accessLost: boolean };
 
 const NO_PAYLOAD: FetchOutcome = { payload: null, accessLost: false };
+
+// The `_` name is the one whatwg-fetch uses for `no-cache`, so either one replaces the other.
+const CACHE_BUSTING_PARAM = /([?&])_=[^&]*/;
+
+// `cache: "no-cache"` alone does not reach the device cache. Expo replaces `fetch` with
+// `expo/fetch`, which ignores `cache`: it goes through `URLCache.shared` on iOS and the OkHttp
+// cache of React Native on Android, and both answer within the server's `max-age`. A URL no
+// earlier response was stored under goes to the server. A query parameter, not a header, because
+// a `Cache-Control` request header would need a CORS preflight on the web.
+export function withCacheBusting(url: string, now: number = Date.now()): string {
+  if (CACHE_BUSTING_PARAM.test(url)) return url.replace(CACHE_BUSTING_PARAM, `$1_=${now}`);
+  return `${url}${url.includes("?") ? "&" : "?"}_=${now}`;
+}
 
 let inflight: Promise<RefreshRemoteConfigResult> | null = null;
 // A refresh runs on every foreground, so an unreachable dashboard warns once per failure streak.
@@ -63,8 +77,9 @@ async function requestRemoteConfig(options: FetchRemoteConfigOptions): Promise<F
   });
 
   const url = options.url ?? REMOTE_CONFIG_URL;
+  const requestUrl = options.cache === "no-cache" ? withCacheBusting(url) : url;
   try {
-    const response = await Promise.race([fetchImpl(url, init), timedOut]);
+    const response = await Promise.race([fetchImpl(requestUrl, init), timedOut]);
     if (ACCESS_LOST_STATUSES.has(response.status)) {
       if (isDevRuntime()) {
         console.warn(
