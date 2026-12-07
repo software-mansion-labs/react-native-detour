@@ -42,7 +42,7 @@ Install `@react-native-async-storage/async-storage` if the app does not have it.
 
 ### Consent
 
-Pass `enabled={false}` until the user consents. While it is off, `useExperiment` returns the control variant and `useFeatureFlag` the flag's default, and the SDK stores, fetches and sends nothing. Turning it on starts the SDK. When consent is withdrawn, turn it off again and call `clearExperimentsData()` to drop the queued events and the cached remote config:
+Pass `enabled={false}` until the user consents. While it is off, `useExperiment` returns the control variant and `useFeatureFlag` the flag's default, and the SDK stores, fetches and sends nothing. Turning it on starts the SDK. `useExperimentsReady()` is `true` while it is off and does not return to `false` when it is turned on, so an app that waits for it keeps its screens mounted; the hooks switch from the defaults to the variants of the new session once it starts, about 400 ms later on a first launch. When consent is withdrawn, turn it off again and call `clearExperimentsData()` to drop the queued events and the cached remote config:
 
 ```tsx
 <DetourExperimentsProvider registry={registry} detourConfig={detourConfig} enabled={hasConsent}>

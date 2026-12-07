@@ -25,6 +25,8 @@ export type ExperimentsContextValue = {
   getDeclaration: (key: string) => Declaration | undefined;
   warnIfUnregistered: (declaration: Declaration) => void;
   resolved: boolean;
+  // Once true, true for as long as the provider is mounted.
+  ready: boolean;
   awaitSession: (() => Promise<void>) | null;
 };
 
@@ -41,10 +43,10 @@ export function useExperimentsContext(): ExperimentsContextValue {
   return ctx;
 }
 
-// Not `awaitSession === null`: nothing suspends on the web or after a later opt-in, yet the
-// variants are not known there until the session starts.
+// Not `awaitSession === null`: nothing suspends on the web, yet the variants are not known there
+// until the session starts. With `enabled={false}` the defaults are final, so it is true.
 export function useExperimentsReady(): boolean {
-  return useExperimentsContext().resolved;
+  return useExperimentsContext().ready;
 }
 
 // A source other than "default" is final already, so it never waits for the session.

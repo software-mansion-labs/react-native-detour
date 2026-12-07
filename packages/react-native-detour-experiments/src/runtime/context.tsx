@@ -227,6 +227,11 @@ export function DetourExperimentsProvider<R extends Registry = Registry>({
     onDevice && enabled && enabledAtMount && !hasSession ? whenSessionStarts : null;
   // While disabled the defaults are final: an exposure is not held for a later session.
   const resolved = enabled ? hasSession : true;
+  // `useExperimentsReady()` does not return to false: an app that renders nothing until it is
+  // true would unmount its screens when consent is given later. The variants still change when
+  // that session starts, as they do after any later opt-in.
+  const [ready, setReady] = React.useState(resolved);
+  if (resolved && !ready) setReady(true);
 
   const value = React.useMemo<ExperimentsContextValue>(
     () => ({
@@ -236,6 +241,7 @@ export function DetourExperimentsProvider<R extends Registry = Registry>({
       onLogEvent: logEvent,
       remoteConfig: sessionRemoteConfig,
       resolved,
+      ready: ready || resolved,
       awaitSession,
       registry,
       getDeclaration,
@@ -248,6 +254,7 @@ export function DetourExperimentsProvider<R extends Registry = Registry>({
       logEvent,
       sessionRemoteConfig,
       resolved,
+      ready,
       awaitSession,
       registry,
       getDeclaration,

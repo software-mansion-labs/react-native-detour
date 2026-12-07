@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { type ReactTestRenderer, act, create } from "react-test-renderer";
 
 import { DetourExperimentsProvider } from "../src/runtime/context";
+import { useExperimentsReady } from "../src/runtime/contextCore";
 import { defineExperiment, defineFlag, defineRegistry } from "../src/runtime/declarations";
 import { useExperiment, useFeatureFlag } from "../src/runtime/hooks";
 import { resetLaunchForTests } from "../src/runtime/launch";
@@ -45,6 +46,11 @@ function Probe({ seen }: { seen: Seen[] }) {
   const experiment = useExperiment(Promo);
   const flag = useFeatureFlag(DarkMode);
   seen.push({ variant: experiment.variant, flag: flag.variant, flagSource: flag.source });
+  return null;
+}
+
+function ReadyProbe({ ready }: { ready: boolean[] }) {
+  ready.push(useExperimentsReady());
   return null;
 }
 
@@ -176,5 +182,83 @@ describe("DetourExperimentsProvider with enabled={false}", () => {
     assert.equal(seen.at(-1)?.flagSource, "default");
     assert.deepEqual(s.fetchCalls, []);
     assert.deepEqual(s.events, []);
+  });
+
+  test("useExperimentsReady() is true while off and stays true when it is turned on", async () => {
+    const s = spies();
+    globalThis.fetch = s.fetchSpy;
+    const seen: Seen[] = [];
+    const ready: boolean[] = [];
+    const withReady = (enabled: boolean) =>
+      React.createElement(
+        DetourExperimentsProvider,
+        {
+          registry,
+          enabled,
+          onLogEvent: s.onLogEvent,
+          detourConfig: { apiKey: "key", appID: "app", storage: s.storage },
+        },
+        React.createElement(Probe, { seen }),
+        React.createElement(ReadyProbe, { ready }),
+      );
+
+    await act(async () => {
+      renderer = create(withReady(false));
+    });
+    await settle();
+    await act(async () => {
+      renderer?.update(withReady(true));
+    });
+    await settle();
+    assert.equal(seen.at(-1)?.variant, "B", "the session has started");
+    await act(async () => {
+      renderer?.update(withReady(false));
+    });
+    await settle();
+
+    assert.ok(ready.length > 2);
+    assert.deepEqual(
+      ready.filter((value) => !value),
+      [],
+    );
+  });
+
+  test("with consent at mount, useExperimentsReady() turns true once and stays true", async () => {
+    const s = spies();
+    globalThis.fetch = s.fetchSpy;
+    const seen: Seen[] = [];
+    const ready: boolean[] = [];
+    const withReady = (enabled: boolean) =>
+      React.createElement(
+        DetourExperimentsProvider,
+        {
+          registry,
+          enabled,
+          onLogEvent: s.onLogEvent,
+          detourConfig: { apiKey: "key", appID: "app", storage: s.storage },
+        },
+        React.createElement(Probe, { seen }),
+        React.createElement(ReadyProbe, { ready }),
+      );
+
+    await act(async () => {
+      renderer = create(withReady(true));
+    });
+    await settle();
+    await act(async () => {
+      renderer?.update(withReady(false));
+    });
+    await settle();
+    await act(async () => {
+      renderer?.update(withReady(true));
+    });
+    await settle();
+
+    const firstTrue = ready.indexOf(true);
+    assert.ok(firstTrue >= 0, "it turns true once the session starts");
+    assert.deepEqual(
+      ready.slice(firstTrue).filter((value) => !value),
+      [],
+    );
   });
 });
