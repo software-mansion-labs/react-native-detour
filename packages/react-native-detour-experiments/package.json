@@ -3,11 +3,17 @@
   "version": "0.6.1",
   "description": "File-convention A/B testing SDK for Expo and React Native",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/software-mansion-labs/react-native-detour.git",
+    "directory": "packages/react-native-detour-experiments"
+  },
   "engines": {
     "node": ">=20"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -31,7 +37,7 @@
     "build": "rimraf dist && tsc",
     "version": "node scripts/write-version.mjs && git add src/version.ts",
     "test": "node --import tsx --test __tests__/*.test.ts",
-    "prepublishOnly": "npm run build",
+    "prepack": "npm run build",
     "lint": "tsc --noEmit && eslint .",
     "typecheck": "tsc --noEmit"
   },
