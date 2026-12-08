@@ -31,7 +31,7 @@ jobs:
         run: pnpm build
 
       - name: Publish to npm
-        uses: software-mansion/npm-package-publish@22b6e632b4310c5c061a047bccc99d0cea88d2bb
+        uses: software-mansion/npm-package-publish@bbfbcdf3f27e2dc288d7d56f5989a731efc79e6f
         with:
           package-name: '@swmansion/react-native-detour'
           package-json-path: packages/react-native-detour/package.json

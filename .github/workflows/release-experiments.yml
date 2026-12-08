@@ -73,6 +73,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0 # the release notes are read from the history since the previous release
 
       - name: Setup
         uses: ./.github/actions/setup
@@ -106,12 +108,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
+          # Not PACKAGE_DIR: the publish action exports a variable of that name to later steps.
+          NOTES_PATH: packages/react-native-detour-experiments
         run: |
           PREVIOUS_TAG=$(git ls-remote --tags --sort=-v:refname origin 'refs/tags/experiments-v*' \
             | awk '{print $2}' | grep -v '\^{}$' | sed 's#^refs/tags/##' | head -n 1 || true)
 
-          ARGS=(--target "$GITHUB_SHA" --title "Experiments $VERSION" --generate-notes --latest=false)
-          # GitHub rejects a start tag that does not exist, so only pass one when there is an earlier release.
-          if [ -n "$PREVIOUS_TAG" ]; then ARGS+=(--notes-start-tag "$PREVIOUS_TAG"); fi
+          # GitHub's generated notes list every pull request in the repository, the SDK's included,
+          # so the notes are the commits that touched this package. Without an earlier release that is its whole history.
+          if [ -n "$PREVIOUS_TAG" ]; then
+            git fetch --no-tags origin "refs/tags/$PREVIOUS_TAG:refs/tags/$PREVIOUS_TAG"
+            RANGE="$PREVIOUS_TAG..$GITHUB_SHA"
+          else
+            RANGE="$GITHUB_SHA"
+          fi
+          NOTES=$(git log --no-merges --format='- %s (%h)' "$RANGE" -- "$NOTES_PATH")
+          if [ -z "$NOTES" ]; then NOTES="No changes to the package sources."; fi
 
-          gh release create "experiments-v$VERSION" "${ARGS[@]}"
+          gh release create "experiments-v$VERSION" --target "$GITHUB_SHA" --title "Experiments $VERSION" \
+            --notes "$NOTES" --latest=false
