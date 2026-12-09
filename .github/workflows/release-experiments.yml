@@ -1,0 +1,129 @@
+name: Release Experiments
+
+# Publishes @swmansion/react-native-detour-experiments once a version bump lands on main.
+# The file name is part of the npm trusted publisher configuration, so renaming it breaks publishing.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - packages/react-native-detour-experiments/package.json
+  workflow_dispatch:
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.state.outputs.version }}
+      publish: ${{ steps.state.outputs.publish }}
+      release: ${{ steps.state.outputs.release }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Compare package.json with npm and git tags
+        id: state
+        env:
+          PACKAGE: '@swmansion/react-native-detour-experiments'
+          PACKAGE_JSON: packages/react-native-detour-experiments/package.json
+        run: |
+          VERSION=$(jq -r .version "$PACKAGE_JSON")
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$VERSION' is not X.Y.Z. This workflow only publishes stable releases."
+            exit 1
+          fi
+
+          # Asking for one missing version exits with E404, which looks the same as a registry outage,
+          # so list every version and fail the step if that request itself fails.
+          VERSIONS=$(npm view "$PACKAGE" versions --json)
+          if jq -e --arg v "$VERSION" '[.] | flatten | index($v) != null' <<< "$VERSIONS" > /dev/null; then
+            PUBLISH=false
+          else
+            PUBLISH=true
+          fi
+
+          # actions/checkout does not fetch tags, so ask the remote.
+          if git ls-remote --exit-code --tags origin "refs/tags/experiments-v$VERSION" > /dev/null; then
+            RELEASE=false
+          else
+            RELEASE=true
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION: publish to npm=$PUBLISH, create GitHub release=$RELEASE"
+
+  publish:
+    needs: check
+    if: needs.check.outputs.publish == 'true' || needs.check.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: write # creates the tag and the GitHub release
+      id-token: write # npm trusted publishing and provenance
+    concurrency:
+      group: publish-experiments
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0 # the release notes are read from the history since the previous release
+
+      - name: Setup
+        uses: ./.github/actions/setup
+
+      - name: Build
+        run: pnpm --filter @swmansion/react-native-detour-experiments build
+
+      # The build regenerates src/version.ts, so a diff means the bump was committed without it.
+      # Must run before the publish action, which rewrites package.json.
+      - name: Verify generated files are committed
+        run: git diff --exit-code
+
+      - name: Test
+        run: pnpm --filter @swmansion/react-native-detour-experiments test
+
+      - name: Publish to npm
+        if: needs.check.outputs.publish == 'true'
+        uses: software-mansion/npm-package-publish@bbfbcdf3f27e2dc288d7d56f5989a731efc79e6f
+        with:
+          package-name: '@swmansion/react-native-detour-experiments'
+          package-json-path: packages/react-native-detour-experiments/package.json
+          release-type: stable
+          version: ${{ needs.check.outputs.version }}
+          perform-git-operations: false
+          dry-run: false
+          install-dependencies-command: echo "dependencies already installed"
+
+      # Tagging after the publish keeps a failed publish from leaving a tag behind.
+      - name: Create GitHub release
+        if: needs.check.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+          # Not PACKAGE_DIR: the publish action exports a variable of that name to later steps.
+          NOTES_PATH: packages/react-native-detour-experiments
+        run: |
+          PREVIOUS_TAG=$(git ls-remote --tags --sort=-v:refname origin 'refs/tags/experiments-v*' \
+            | awk '{print $2}' | grep -v '\^{}$' | sed 's#^refs/tags/##' | head -n 1 || true)
+
+          # GitHub's generated notes list every pull request in the repository, the SDK's included,
+          # so the notes are the commits that touched this package. Without an earlier release that is its whole history.
+          if [ -n "$PREVIOUS_TAG" ]; then
+            git fetch --no-tags origin "refs/tags/$PREVIOUS_TAG:refs/tags/$PREVIOUS_TAG"
+            RANGE="$PREVIOUS_TAG..$GITHUB_SHA"
+          else
+            RANGE="$GITHUB_SHA"
+          fi
+          NOTES=$(git log --no-merges --format='- %s (%h)' "$RANGE" -- "$NOTES_PATH")
+          if [ -z "$NOTES" ]; then NOTES="No changes to the package sources."; fi
+
+          gh release create "experiments-v$VERSION" --target "$GITHUB_SHA" --title "Experiments $VERSION" \
+            --notes "$NOTES" --latest=false

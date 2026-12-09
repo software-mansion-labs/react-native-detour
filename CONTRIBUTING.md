@@ -107,6 +107,31 @@ To publish new versions, run the following:
 pnpm release
 ```
 
+#### Publishing `@swmansion/react-native-detour-experiments`
+
+The experiments package is released by merging a version bump into `main`. Nothing is published or tagged from your machine.
+
+1. Open a pull request with the bump:
+
+   ```sh
+   git switch -c release/experiments-0.6.2 origin/main
+   cd packages/react-native-detour-experiments
+   npm pkg set version=0.6.2 && node scripts/write-version.mjs
+   git commit -am "chore(experiments): release 0.6.2"
+   gh pr create --fill
+   ```
+
+2. Merge it. The [Release Experiments](.github/workflows/release-experiments.yml) workflow sees a version that is not on npm yet and waits for approval in the `npm-publish` environment.
+3. Once approved, it publishes to npm through trusted publishing, then creates the `experiments-v0.6.2` tag and the GitHub release.
+
+Rules the workflow enforces:
+
+- The new version must be exactly one patch, minor or major step above the `latest` version on npm (from `0.6.1`: `0.6.2`, `0.7.0` or `1.0.0`). Skipping a version fails the publish.
+- Only stable `X.Y.Z` versions are supported.
+- `src/version.ts` must match `package.json`, which `scripts/write-version.mjs` takes care of.
+
+Don't put `[skip ci]` in the merge commit title, as it stops the workflow from starting. If a run fails after the merge, re-run it or start it manually from `main`: it publishes only what is missing.
+
 ### Scripts
 
 The root `package.json` file contains various scripts for common tasks:

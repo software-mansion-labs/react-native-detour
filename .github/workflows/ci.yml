@@ -53,6 +53,9 @@ jobs:
       - name: Build package
         run: pnpm build
 
+      - name: Build experiments package
+        run: pnpm --filter @swmansion/react-native-detour-experiments build
+
   smoke-mobile:
     runs-on: ubuntu-latest
     steps:
