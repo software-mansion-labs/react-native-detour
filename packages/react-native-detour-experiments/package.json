@@ -1,6 +1,6 @@
 {
   "name": "@swmansion/react-native-detour-experiments",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "File-convention A/B testing SDK for Expo and React Native",
   "license": "MIT",
   "repository": {
