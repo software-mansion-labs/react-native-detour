@@ -36,9 +36,10 @@ const NO_PAYLOAD: FetchOutcome = { payload: null, accessLost: false };
 // whatwg-fetch adds the same `_` param for `no-cache`, so we replace it instead of adding a second one.
 const CACHE_BUSTING_PARAM = /([?&])_=[^&]*/;
 
-// Expo's `fetch` ignores `cache: "no-cache"`, so the device HTTP cache (URLCache on iOS, OkHttp on
-// Android) still answers until `max-age` runs out. A new URL is never in that cache. We use a query
-// param, not a `Cache-Control` header, because the header needs a CORS preflight on the web.
+// Expo's `fetch` ignores `cache: "no-cache"`, so only the URL keeps the device HTTP cache (URLCache on
+// iOS, OkHttp on Android) out. The dashboard sends `no-store`, but a response stored before it did
+// could still answer, and a new URL is never in that cache. We use a query param, not a
+// `Cache-Control` header, because the header needs a CORS preflight on the web.
 export function withCacheBusting(url: string, now: number = Date.now()): string {
   if (CACHE_BUSTING_PARAM.test(url)) return url.replace(CACHE_BUSTING_PARAM, `$1_=${now}`);
   return `${url}${url.includes("?") ? "&" : "?"}_=${now}`;
