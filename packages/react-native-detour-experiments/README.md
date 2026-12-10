@@ -4,8 +4,6 @@
 
 Detour Experiments: experiments with two to six variants (A/B/n) and feature flags for Expo and React Native, declared in TypeScript. This package is the SDK. The `detour` CLI and the MCP server for coding agents are in the `@swmansion/detour-cli` package.
 
-**Documentation: [detour.swmansion.com/docs/experiments](https://detour.swmansion.com/docs/experiments/)**
-
 ## Quick links
 - Documentation: [detour.swmansion.com/docs/experiments](https://detour.swmansion.com/docs/experiments)
 - NPM: [@swmansion/react-native-detour-experiments](https://www.npmjs.com/package/@swmansion/react-native-detour-experiments)
