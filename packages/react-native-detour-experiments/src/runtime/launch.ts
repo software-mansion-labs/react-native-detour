@@ -28,7 +28,8 @@ export type LaunchOptions = {
   appVersion?: string | undefined;
 };
 
-// Skips the HTTP cache when the launch waits for a fresh config. A cached answer can be 30 s old.
+// Skips the HTTP cache when the launch waits for a fresh config. The dashboard sends `no-store`,
+// but a response stored before it did, or by a proxy, could still answer.
 export function prefetchLaunchConfig(options: LaunchOptions): void {
   const cache: RemoteConfigFetchCache =
     refreshBudgetMs(options.refreshTimeoutMs) > 0 ? "no-cache" : "default";
