@@ -40,6 +40,14 @@ The SDK needs React 18 or newer and React Native 0.72 or newer. In an app that a
 
 Install `@react-native-async-storage/async-storage` if the app does not have it. Without a persistent storage, a device gets a new device ID, and can get another variant, on every cold start. See [Setup](https://detour.swmansion.com/docs/experiments/getting-started/setup/).
 
+### First launch
+
+On the first launch after install, the device has no remote config yet. The SDK waits for the first fetch for at most `firstLaunchTimeoutMs` (default 400 ms, allowed range 0–10000), counted from the first render of the provider. If the fetch does not arrive in time, that launch runs on control and the declared defaults, and the fetched config applies from the next launch. A higher value gives fewer first sessions on defaults, but components that read an experiment or a flag wait longer before they render, so the splash screen or loading state stays up longer. With `0` the first launch does not wait. See [First launch](https://detour.swmansion.com/docs/experiments/dashboard/remote-config/#first-launch).
+
+```tsx
+<DetourExperimentsProvider registry={registry} detourConfig={detourConfig} firstLaunchTimeoutMs={800}>
+```
+
 ### Consent
 
 Pass `enabled={false}` until the user consents. While it is off, `useExperiment` returns the control variant and `useFeatureFlag` the flag's default, and the SDK stores, fetches and sends nothing. Turning it on starts the SDK. `useExperimentsReady()` is `true` while it is off and does not return to `false` when it is turned on, so an app that waits for it keeps its screens mounted; the hooks switch from the defaults to the variants of the new session once it starts, about 400 ms later on a first launch. When consent is withdrawn, turn it off again and call `clearExperimentsData()` to drop the queued events and the cached remote config:
@@ -71,6 +79,8 @@ detour conclude PromoBanner --winner B
 const { variant, logOutcome } = useExperiment(PromoBanner);
 const { enabled } = useFeatureFlag(DarkMode);
 ```
+
+A flag rolled out to 100% can still read its default on the first launch after install. When the remote config arrives after `firstLaunchTimeoutMs` (400 ms by default), for example on a cold start in Expo Go, that launch reads the flag's default and the rolled-out value applies from the next launch. See [First launch](#first-launch).
 
 `init` and `login` need a terminal. Before the first experiment or flag, an owner or admin of your Organization accepts the Experiments terms in the dashboard's Experiments tab. A coding agent runs the other steps through the MCP server. See [MCP Quickstart](https://detour.swmansion.com/docs/experiments/getting-started/mcp-quickstart/).
 
